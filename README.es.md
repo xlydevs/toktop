@@ -20,7 +20,7 @@ Todo funciona en local. Lee los datos de uso que cada app ya guarda en disco. La
 
 ## Instalación
 
-No necesitas tener Python ni nada instalado. Abre una terminal y pega una línea. En macOS: Spotlight → **Terminal**. En Windows: Inicio → **PowerShell** (no `cmd`).
+**No necesitas Python.** Abre una terminal (en macOS: Spotlight → **Terminal**. En Windows: Inicio → **PowerShell**, no `cmd`) y pega una línea:
 
 **macOS y Linux** (Terminal):
 
@@ -42,7 +42,22 @@ toktop
 
 Para actualizar, pega la misma línea otra vez. Para quitarlo: `uv tool uninstall toktop`. Puedes leer antes los dos scripts: [install.sh](install.sh), [install.ps1](install.ps1).
 
-¿Ya tienes uv? `uv tool install "toktop @ https://github.com/xlydevs/toktop/archive/refs/heads/main.tar.gz"` hace lo mismo (Python 3.11 o superior). `pipx install toktop` funcionará cuando el paquete esté en PyPI.
+**¿Ya tienes uv o pipx?** Sáltate el script:
+
+```bash
+uv tool install "toktop @ https://github.com/xlydevs/toktop/archive/refs/tags/v0.2.0.tar.gz"
+```
+
+`pipx` y `pip install toktop` funcionarán cuando el paquete esté en PyPI (todavía no).
+
+### O pega esto en tu agente de IA
+
+```text
+Instala toktop en este ordenador, desde https://github.com/xlydevs/toktop.
+- macOS/Linux: ejecuta en una terminal `curl -LsSf https://raw.githubusercontent.com/xlydevs/toktop/main/install.sh | sh`.
+- Windows: ejecuta en PowerShell (no cmd) `irm https://raw.githubusercontent.com/xlydevs/toktop/main/install.ps1 | iex`.
+El script instala uv y toktop. Después abre una terminal nueva, ejecuta `toktop -V` y comprueba que imprime una versión; `toktop --demo --text` debe imprimir un resumen sin tocar datos reales. No instales nada más ni cambies otros ajustes. Avísame cuando funcione y cómo abrirlo.
+```
 
 Para probarlo sin tener ninguna app instalada, usa el modo demo. Usa datos inventados y no lee ni escribe nada:
 
