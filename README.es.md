@@ -20,7 +20,7 @@ Todo funciona en local. Lee los datos de uso que cada app ya guarda en disco. La
 
 ## Instalación
 
-No necesitas tener Python ni nada instalado. Abre una terminal y pega una línea.
+No necesitas tener Python ni nada instalado. Abre una terminal y pega una línea. En macOS: Spotlight → **Terminal**. En Windows: Inicio → **PowerShell** (no `cmd`).
 
 **macOS y Linux** (Terminal):
 

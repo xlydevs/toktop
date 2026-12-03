@@ -24,7 +24,7 @@ Everything runs locally. It reads the usage data each app already keeps on disk.
 
 ## Install
 
-You don't need Python or anything else first. Open a terminal and paste one line.
+You don't need Python or anything else first. Open a terminal and paste one line. On macOS: Spotlight → **Terminal**. On Windows: Start → **PowerShell** (not `cmd`).
 
 **macOS and Linux** (Terminal):
 
