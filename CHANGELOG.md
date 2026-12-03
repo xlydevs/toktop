@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.2.0 — 2026-12-03
 
 - One-line installer for macOS, Linux and Windows (`install.sh`, `install.ps1`).
 - New sources: Codex CLI, Gemini CLI, Qwen Code, Goose, Amp, Cline, Roo Code, Kilo Code and Zed.
