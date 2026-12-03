@@ -8,6 +8,8 @@ Everything runs locally. It reads the usage data each app already keeps on disk.
 
 ![toktop demo](docs/demo.gif)
 
+[![CI](https://github.com/xlydevs/toktop/actions/workflows/ci.yml/badge.svg)](https://github.com/xlydevs/toktop/actions/workflows/ci.yml) [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
+
 ## Features
 
 - **One view for every tool.** On first launch you pick the apps you use from a list; toktop finds their data on its own. Each source has its own colour and can be switched on and off.

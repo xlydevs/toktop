@@ -8,6 +8,8 @@ Todo funciona en local. Lee los datos de uso que cada app ya guarda en disco. La
 
 ![Demo de toktop](docs/demo.gif)
 
+[![CI](https://github.com/xlydevs/toktop/actions/workflows/ci.yml/badge.svg)](https://github.com/xlydevs/toktop/actions/workflows/ci.yml) [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
+
 ## Qué hace
 
 - **Una sola vista para todas las herramientas.** La primera vez eliges de una lista las apps que usas y toktop encuentra sus datos solo. Cada fuente tiene su color y se enciende y apaga por separado.
