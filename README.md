@@ -13,6 +13,7 @@ Everything runs locally. It reads the usage data each app already keeps on disk.
 ## Features
 
 - **One view for every tool.** On first launch you pick the apps you use from a list; toktop finds their data on its own. Each source has its own colour and can be switched on and off.
+- **Live.** Usage updates as you work, without reloading: a Live panel shows tokens per minute and the sessions running right now, and the totals tick up when an app writes new usage.
 - **History that never shrinks.** Usage is copied into toktop's own database, and each value keeps its maximum. If you uninstall an app or it prunes old sessions, your totals stay.
 - **Yearly heatmap, stacked daily chart and a calendar.** Hover for details and click a day to drill in.
 - **Models and sessions tables.** Sort them by any column and search sessions by title, project or model.
@@ -96,7 +97,7 @@ toktop --lang es       interface language (default: system locale)
 - `o` `z` `c` `e` `b` toggle a source and `t` turns them all on.
 - `a` opens the app list.
 - `/` searches sessions.
-- `r` re-reads the apps.
+- `r` re-reads every app from scratch (new usage already shows up on its own).
 - `q` quits and `Ctrl+P` opens the command palette.
 
 ![Prices](docs/screenshots/prices.svg)
@@ -132,7 +133,8 @@ Paths are detected on macOS, Linux and Windows. If an app keeps its data somewhe
 
 ## How it works
 
-- **History.** toktop keeps its own `history.db` in `~/.local/share/toktop/` (Windows: `%LOCALAPPDATA%\toktop\`). It stores usage per source, session, day and model. Each run upserts what the apps report, keeping the maximum of each counter, so numbers never go down. The dashboard opens instantly from the history and refreshes when the background read finishes. The top bar shows which sources are "history only" because the app is gone.
+- **History.** toktop keeps its own `history.db` in `~/.local/share/toktop/` (Windows: `%LOCALAPPDATA%\toktop\`). It stores usage per source, session, day and model. Each run upserts what the apps report, keeping the maximum of each counter, so numbers never go down. The dashboard opens instantly from the history and refreshes when the background read finishes.
+- **Live updates.** Every 2 s toktop checks the size and modification time of each app's files and re-reads only the apps that changed. Claude Code logs are read incrementally (only the lines added since the last pass), so a check costs a few milliseconds even with gigabytes of logs. The top bar shows which sources are "history only" because the app is gone.
 - **Prices.** The public [OpenRouter model list](https://openrouter.ai/api/v1/models) is cached in `prices.json` for 24 h, and a built-in table covers offline use. Model ids are normalised, so names like `claude-opus-5.5`, `anthropic/claude-opus-5-5` and `…-free` variants match. Reasoning tokens are billed as output, and cache writes use the cache-write price when one is published. Subscription plans are not billed per token, so the costs shown are estimates.
 - **Privacy.** No telemetry and no accounts. The price request is a plain anonymous GET.
 

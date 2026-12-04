@@ -13,6 +13,7 @@ Todo funciona en local. Lee los datos de uso que cada app ya guarda en disco. La
 ## Qué hace
 
 - **Una sola vista para todas las herramientas.** La primera vez eliges de una lista las apps que usas y toktop encuentra sus datos solo. Cada fuente tiene su color y se enciende y apaga por separado.
+- **En directo.** El consumo se actualiza mientras trabajas, sin recargar: un panel muestra los tokens por minuto y las sesiones activas ahora mismo, y los totales suben en cuanto una app escribe uso nuevo.
 - **Un histórico que nunca baja.** El uso se copia a una base de datos propia y cada valor se queda con el máximo visto. Si desinstalas una app o borra sesiones antiguas, tus totales se mantienen.
 - **Mapa de calor anual, gráfico diario apilado y calendario.** Al pasar el ratón ves el detalle; al hacer clic en un día, lo abres.
 - **Tablas de modelos y sesiones.** Se ordenan por cualquier columna y las sesiones se buscan por título, proyecto o modelo.
@@ -86,7 +87,7 @@ toktop --lang es       idioma de la interfaz
 - `o` `z` `c` `e` `b` encienden o apagan una fuente y `t` las enciende todas.
 - `a` abre la lista de apps.
 - `/` busca sesiones.
-- `r` vuelve a leer las apps.
+- `r` vuelve a leer todas las apps desde cero (el uso nuevo ya aparece solo).
 - `q` sale y `Ctrl+P` abre la paleta de comandos.
 
 ## Fuentes
@@ -121,6 +122,7 @@ Las rutas se detectan en macOS, Linux y Windows. Si alguna app guarda sus datos 
 ## Cómo funciona
 
 - **Histórico.** toktop guarda su propio `history.db` en `~/.local/share/toktop/` (en Windows, `%LOCALAPPDATA%\toktop\`). Cada arranque vuelca lo que dicen las apps y se queda con el máximo de cada contador. El panel abre al momento con el histórico y se actualiza cuando termina la lectura en segundo plano.
+- **En directo.** Cada 2 s toktop mira el tamaño y la fecha de los archivos de cada app y vuelve a leer solo las que han cambiado. Los logs de Claude Code se leen de forma incremental (solo las líneas nuevas), así que cada comprobación tarda unos milisegundos aunque haya gigas de logs.
 - **Precios.** La [lista pública de OpenRouter](https://openrouter.ai/api/v1/models) se guarda 24 h en `prices.json`. Sin conexión se usa esa copia y, si no existe, una tabla interna. El razonamiento se cobra como output. Los planes de suscripción no se facturan por token, así que los costes son orientativos.
 - **Privacidad.** Ni telemetría ni cuentas. La petición de precios es un GET anónimo.
 

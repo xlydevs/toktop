@@ -16,8 +16,8 @@ Type "clear && toktop --demo --lang en" Enter
 Sleep 3s
 Show
 
-# Home: cycle through periods
-Sleep 2.5s
+# Home: live panel ticking, then cycle through periods
+Sleep 5s
 Type "p"  Sleep 1.5s
 Type "p"  Sleep 1.5s
 # toggle a couple of sources off and back on

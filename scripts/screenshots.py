@@ -5,7 +5,7 @@ import tempfile
 from toktop import config, demo, i18n
 
 config.set_data_dir(tempfile.mkdtemp())
-config.OFFLINE = True
+config.OFFLINE = config.DEMO = True
 i18n.set_lang("en")
 demo.populate()
 
@@ -20,6 +20,8 @@ async def main():
         await pilot.pause(0.5)
         while app.syncing:
             await pilot.pause(0.1)
+        app.live_check()
+        await pilot.pause(0.5)
         await pilot.hover("#cols", offset=(60, 8))
         await pilot.pause(0.3)
         app.save_screenshot("docs/screenshots/home.svg")
