@@ -4,7 +4,7 @@
 
 - Live updates: every 2 s toktop re-reads only the apps whose files changed. A Live panel shows tokens per minute and the sessions running now; new tokens flash the Tokens card.
 - Claude Code logs are read incrementally: a re-read costs milliseconds instead of seconds.
-- Home: KPI cards with sparklines and share bars, a usage chart that fills the width with today highlighted, and the yearly heatmap at the bottom.
+- Home: KPI cards with sparklines and share bars and a usage chart that fills the width with today highlighted.
 - Sessions: a Last column (relative time, a dot for running sessions), sorted by it by default.
 
 ## 0.2.0 — 2026-12-03

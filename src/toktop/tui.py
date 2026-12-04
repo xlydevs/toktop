@@ -589,6 +589,8 @@ class TokensApp(App):
                     with Grid(id="kpis"):
                         for k in ("tok", "ses", "avg", "inp", "out", "cache"):
                             yield Kpi(id=f"kpi-{k}", classes="kpi")
+                    with Vertical(id="heat-box", classes="box"):
+                        yield Heatmap(id="heat")
                     with Horizontal(id="live-row"):
                         with Vertical(id="live-box", classes="box"):
                             yield LiveChart(id="live")
@@ -599,8 +601,6 @@ class TokensApp(App):
                         with Vertical(id="side"):
                             yield Static("", id="by-src", classes="box")
                             yield Static("", id="top-models", classes="box")
-                    with Vertical(id="heat-box", classes="box"):
-                        yield Heatmap(id="heat")
             with TabPane(t("Calendar"), id="calendar"):
                 with Horizontal(id="cal-nav"):
                     yield Button("◀", id="cal-prev", compact=True)
