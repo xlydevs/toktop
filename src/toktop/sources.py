@@ -88,6 +88,35 @@ def detected():
     return {k for k, p in PATHS.items() if p}
 
 
+def _stamp(p):
+    """mtime and size of a file (and of its SQLite -wal), or of every file under a folder."""
+    out = []
+    try:
+        if p.is_dir():
+            for root, _, files in os.walk(p):
+                for n in files:
+                    try:
+                        st = os.stat(os.path.join(root, n))
+                        out.append((st.st_mtime_ns, st.st_size))
+                    except OSError:
+                        pass
+        else:
+            for q in (p, p.with_name(p.name + "-wal")):
+                if q.exists():
+                    st = q.stat()
+                    out.append((st.st_mtime_ns, st.st_size))
+    except OSError:
+        pass
+    return hash(tuple(sorted(out)))
+
+
+def fingerprint(src):
+    """Cheap signature of an app's data: it changes when the app writes new usage."""
+    p = PATHS.get(src)
+    if not p: return None
+    return tuple(_stamp(x) for x in (p if isinstance(p, list) else [p]))
+
+
 configure()
 
 
@@ -199,49 +228,79 @@ def load_zc(live):
     live.found.add("zc")
 
 
-def load_cc(live):
-    """Claude Code: JSONL under ~/.claude/projects. Each message counts once
-    (its id repeats over several lines, one per streaming block)."""
-    if not CC_DIR or not CC_DIR.exists(): return
-    msgs, titles = {}, {}
-    for f in CC_DIR.rglob("*.jsonl"):
-        try:
-            fh = open(f, encoding="utf-8", errors="ignore")
-        except OSError:
-            continue
-        with fh:
-            for line in fh:
-                if '"custom-title"' in line:
-                    try:
-                        d = json.loads(line)
-                        if d.get("type") == "custom-title" and d.get("customTitle"):
-                            titles[d.get("sessionId")] = d["customTitle"]
-                    except ValueError:
-                        pass
-                    continue
-                if '"usage"' not in line: continue
+_CC = {}  # Claude Code file -> [inode, bytes read, {message id: record}, {session: title}]
+
+
+def cc_file(f, st):
+    """Parse only the bytes appended to `f` since the last read (JSONL only grows).
+    A message id repeats over several lines, one per streaming block: the last one wins."""
+    c = _CC.get(f)
+    if c is None or c[0] != st.st_ino or st.st_size < c[1]:
+        c = _CC[f] = [st.st_ino, 0, {}, {}]
+    if st.st_size == c[1]: return c
+    msgs, titles = c[2], c[3]
+    try:
+        fh = open(f, "rb")
+    except OSError:
+        return c
+    with fh:
+        fh.seek(c[1])
+        for raw in fh:
+            if not raw.endswith(b"\n"): break  # a half-written last line waits for the next read
+            c[1] += len(raw)
+            if b'"custom-title"' in raw:
                 try:
-                    d = json.loads(line)
+                    d = json.loads(raw)
+                    if d.get("type") == "custom-title" and d.get("customTitle"):
+                        titles[d.get("sessionId")] = d["customTitle"]
+                except ValueError:
+                    pass
+                continue
+            if b'"usage"' not in raw: continue
+            try:
+                d = json.loads(raw)
+            except ValueError:
+                continue
+            m = d.get("message") or {}
+            u = m.get("usage")
+            if d.get("type") != "assistant" or not isinstance(u, dict): continue
+            mid, ts = m.get("id") or d.get("requestId"), d.get("timestamp")
+            if not mid or not ts: continue
+            vals = (u.get("input_tokens") or 0, u.get("output_tokens") or 0,
+                    u.get("cache_read_input_tokens") or 0, u.get("cache_creation_input_tokens") or 0)
+            if not any(vals): continue
+            old = msgs.get(mid)
+            if old and old[0] == ts:
+                day, hm = old[1], old[2]
+            else:
+                try:
+                    dt = iso_local(ts)
                 except ValueError:
                     continue
-                m = d.get("message") or {}
-                u = m.get("usage")
-                if d.get("type") != "assistant" or not isinstance(u, dict): continue
-                mid, ts = m.get("id") or d.get("requestId"), d.get("timestamp")
-                if not mid or not ts: continue
-                vals = (u.get("input_tokens") or 0, u.get("output_tokens") or 0,
-                        u.get("cache_read_input_tokens") or 0, u.get("cache_creation_input_tokens") or 0)
-                if not any(vals): continue
-                msgs[mid] = (ts, d.get("sessionId") or "?", m.get("model") or "?", d.get("cwd") or "", vals)
-    ob_sess = {sid for _, sid, _, cwd, _ in msgs.values() if is_openbot(cwd)}
-    for ts, sid, model, cwd, (i, o, r, w) in msgs.values():
+                day, hm = dt.strftime("%Y-%m-%d"), dt.strftime("%Y-%m-%d %H:%M")
+            msgs[mid] = (ts, day, hm, d.get("sessionId") or "?", m.get("model") or "?", d.get("cwd") or "", vals)
+    return c
+
+
+def load_cc(live):
+    """Claude Code: JSONL under ~/.claude/projects. Files are read incrementally (see cc_file)."""
+    if not CC_DIR or not CC_DIR.exists(): return
+    msgs, titles, seen = {}, {}, set()
+    for f in CC_DIR.rglob("*.jsonl"):
         try:
-            dt = iso_local(ts)
-        except ValueError:
+            st = f.stat()
+        except OSError:
             continue
+        seen.add(f)
+        c = cc_file(f, st)
+        msgs.update(c[2])
+        titles.update(c[3])
+    for f in set(_CC) - seen: del _CC[f]
+    ob_sess = {sid for *_, sid, _, cwd, _ in msgs.values() if is_openbot(cwd)}
+    for _, day, hm, sid, model, cwd, (i, o, r, w) in msgs.values():
         src = "ob" if sid in ob_sess else "cc"
-        live.add(src, sid, dt.strftime("%Y-%m-%d"), model, "anthropic", i, o, r, w, 0)  # thinking is included in output
-        live.meta(src, sid, titles.get(sid, ""), project_name(cwd), dt.strftime("%Y-%m-%d %H:%M"))
+        live.add(src, sid, day, model, "anthropic", i, o, r, w, 0)  # thinking is included in output
+        live.meta(src, sid, titles.get(sid, ""), project_name(cwd), hm)
         live.found.add(src)
     live.found.add("cc")
 

@@ -19,6 +19,8 @@ def isolated(tmp_path, monkeypatch):
     monkeypatch.setenv("TOKTOP_CONFIG", str(tmp_path / "config.toml"))
     monkeypatch.setattr(config, "OFFLINE", False)
     monkeypatch.setattr(prices, "_PRICES", None)
+    monkeypatch.setattr(config, "DEMO", False)
+    sources._CC.clear()
     i18n.set_lang("en")
     sources.configure()
     yield tmp_path

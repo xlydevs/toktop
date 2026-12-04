@@ -35,11 +35,17 @@ def migrate(con):
         con.execute("INSERT OR REPLACE INTO meta VALUES('mig_openbot', '1')")
 
 
-def sync(rebuild=False):
+def readers(srcs):
+    """Readers needed for these sources (OpenBot sessions come from the claude and opencode readers)."""
+    return set(srcs) | ({"cc", "oc"} if "ob" in srcs else set())
+
+
+def sync(rebuild=False, only=None):
     """Read the apps and dump them into the history. Each value keeps the maximum
-    seen, so what an app deletes is not subtracted. Returns (sources, errors)."""
+    seen, so what an app deletes is not subtracted. `only`: read just these readers.
+    Returns (sources, errors)."""
     live, errors = sources.Live(), []
-    want = set(SRCS) | ({"cc", "oc"} if "ob" in SRCS else set())  # OpenBot sessions come from those two readers
+    want = readers(SRCS) if only is None else set(only)
     for src, fn in (() if config.OFFLINE else sources.LOADERS):
         if src not in want: continue
         try:
