@@ -1,4 +1,6 @@
 """Textual TUI."""
+import threading
+import time
 from datetime import date, datetime, timedelta
 
 from rich.text import Text
@@ -12,12 +14,13 @@ from textual.theme import Theme
 from textual.widget import Widget
 from textual.widgets import Button, DataTable, Footer, Input, Static, TabbedContent, TabPane
 
-from . import config, i18n, onboard, sources
+from . import config, demo, i18n, onboard, sources
 from .common import (
     ACCENT,
     ALL,
     BG,
     BRIGHT,
+    CACHE_C,
     COLOR,
     DIM,
     FG,
@@ -37,7 +40,7 @@ from .common import (
     set_enabled,
     tidy_name,
 )
-from .history import load_history, sync
+from .history import load_history, readers, sync
 from .i18n import t
 from .prices import norm_model, price_for, prices, refresh_prices
 from .stats import PERIODS, api_value, by_day, by_model, by_session, by_src, filt, period_range, row_cost, totals, what_if
@@ -45,7 +48,9 @@ from .stats import PERIODS, api_value, by_day, by_model, by_session, by_src, fil
 EIGHTHS = " ▁▂▃▄▅▆▇█"
 HEAT = ["#1b2333", "#26335a", "#33487e", "#4562a6", "#6a88d0"]  # heat map (indigo, neutral against the sources)
 CELL = ["#161e2d", "#1d2843", "#253457", "#2e416d", "#3a5287"]  # calendar cells (text on top)
-SEL_BG, HOVER_BG = "#5a4a32", "#243049"
+SEL_BG, HOVER_BG, GRID = "#5a4a32", "#243049", "#1f2738"
+LIVE_EVERY = 2.0  # seconds between checks for new usage
+ACTIVE_MIN = 10  # a session wrote in the last N minutes: it is running now
 
 THEME = Theme(name="toktop", primary=ACCENT, secondary="#c3a6ff", accent=ACCENT, foreground=FG,
             background=BG, surface=SURF, panel=PANEL, success=OK_C, warning=WARN_C,
@@ -76,6 +81,41 @@ def src_line(vals, total=None):
             out.append("   ")
     return out
 
+def stack(vals, e8):
+    """A column `e8` eighths tall, split by source: (full cells, eighths on top, source per cell, top source)."""
+    full, rem = divmod(e8, 8)
+    rows = []
+    for s, k in zip(SRCS, seg_widths([vals.get(s, 0) for s in SRCS], full)):
+        rows += [s] * k
+    top = rows[-1] if rows else max(vals, key=vals.get, default=SRCS[0] if SRCS else "cc")
+    return full, rem, rows, top
+
+
+def spark(vals, width):
+    """One-line sparkline of the last `width` values."""
+    vals = list(vals)[-width:]
+    mx = max(vals, default=0) or 1
+    return "".join(EIGHTHS[min(8, round(v / mx * 8))] if v else "▁" for v in vals)
+
+
+def share_bar(frac, width, color):
+    n = round(max(0.0, min(1.0, frac)) * width)
+    return Text.assemble(("━" * n, color), ("━" * (width - n), "#263044"))
+
+
+def ago(hm, now=None):
+    """'now', '5m', '3h', '2d' since a 'YYYY-MM-DD HH:MM' local time."""
+    try:
+        dt = datetime.strptime(hm[:16], "%Y-%m-%d %H:%M")
+    except (TypeError, ValueError):
+        return ""
+    mins = int(((now or datetime.now()) - dt).total_seconds() // 60)
+    if mins < 1: return t("now")
+    if mins < 60: return f"{mins}m"
+    if mins < 48 * 60: return f"{mins // 60}h"
+    return f"{mins // 1440}d"
+
+
 def day_title(d, long=False):
     dt = date.fromisoformat(d)
     return i18n.long_date(dt) if long else i18n.short_date(dt)
@@ -94,7 +134,7 @@ class ColumnChart(Widget):
     def __init__(self, **kw):
         super().__init__(**kw)
         self.days, self.start, self.end = {}, None, None
-        self._bk, self._key, self._colw = [], None, 1
+        self._bk, self._key, self._xs = [], None, [0]
 
     def set_data(self, days, start, end):
         self.days, self.start, self.end, self._key = days, start, end, None
@@ -142,61 +182,65 @@ class ColumnChart(Widget):
         avail = w - self.YL
         bk = self.buckets(avail)
         n = len(bk) or 1
-        colw = max(1, min(avail // n, 7))
-        bw = colw - 1 if colw >= 2 else 1
-        self._colw = colw
+        widths = seg_widths([1] * n, min(avail, n * 7))  # spread the columns over the whole width
+        self._xs = [sum(widths[:i]) for i in range(n + 1)]
         ch = h - 2
         mx = max((b["tot"] for b in bk), default=0) or 1
         stacks = []
         for b in bk:
             e8 = round(b["tot"] / mx * ch * 8)
-            if b["tot"] and not e8: e8 = 1
-            full, rem = divmod(e8, 8)
-            rows = []
-            for s, k in zip(SRCS, seg_widths([b["vals"].get(s, 0) for s in SRCS], full)):
-                rows += [s] * k
-            top = rows[-1] if rows else max(b["vals"], key=b["vals"].get, default="oc")
-            stacks.append((full, rem, rows, top))
+            stacks.append(stack(b["vals"], e8 or (1 if b["tot"] else 0)))
         out = Text(no_wrap=True, overflow="crop")
         for r in range(ch - 1, -1, -1):
             lab = human(mx) if r == ch - 1 else (human(mx / 2) if r == (ch - 1) // 2 and ch > 4 else "")
-            out.append(f"{lab:>6} " + ("┤" if lab else "│"), style="#4b5570")
+            out.append(f"{lab:>6} " + ("┤" if lab else "│"), style=DIM)
             for i, (full, rem, rows, top) in enumerate(stacks):
-                bg = " on #243049" if i == self.hover else ""
+                cw = widths[i]
+                bw = cw - 1 if cw >= 2 else cw
+                bg = " on " + HOVER_BG if i == self.hover else ""
                 if r < full:
                     out.append("█" * bw, style=COLOR[rows[r]] + bg)
                 elif r == full and rem:
                     out.append(EIGHTHS[rem] * bw, style=COLOR[top] + bg)
                 else:
-                    out.append(" " * bw, style=bg.strip() or None)
-                if colw > bw: out.append(" " * (colw - bw))
+                    out.append(("╌" if lab else " ") * bw, style=GRID + bg)
+                if cw > bw: out.append(("╌" if lab else " ") * (cw - bw), style=GRID)
             out.append("\n")
-        # x axis
-        axis = [" "] * avail
+        # x axis: day labels where they fit, today in the accent colour
+        axis = [(" ", MUTED)] * avail
         maxl = max((len(b["lab"]) for b in bk), default=1)
-        step = max(1, -(-(maxl + 1) // colw))
-        for i in range(0, len(bk), step):
-            lab = bk[i]["lab"]
-            for j, c in enumerate(lab):
-                if i * colw + j < avail: axis[i * colw + j] = c
-        out.append(" " * self.YL + "".join(axis) + "\n", style=MUTED)
+        gap = lambda i, k: self._xs[k] - self._xs[i] >= maxl + 1  # noqa: E731
+        chosen = []
+        for i in range(len(bk)):
+            if not chosen or gap(chosen[-1], i): chosen.append(i)
+        td = next((i for i, b in enumerate(bk) if b["today"]), None)
+        if td is not None and td not in chosen:
+            chosen = [i for i in chosen if gap(i, td) or gap(td, i)] + [td]
+        for i in chosen:
+            for j, c in enumerate(bk[i]["lab"]):
+                if self._xs[i] + j < avail: axis[self._xs[i] + j] = (c, "bold " + ACCENT if i == td else MUTED)
+        out.append(" " * self.YL)
+        for c, st in axis: out.append(c, style=st)
+        out.append("\n")
         # info line
         if 0 <= self.hover < len(bk):
             b = bk[self.hover]
             out.append(f"  {b['title']}", style="bold")
-            out.append(f"  {human_full(b['tot'])} {t('tokens')}   ", style="#d6deeb")
+            out.append(f"  {human_full(b['tot'])} {t('tokens')}   ", style=FG)
             out.append_text(src_line(b["vals"]))
         else:
             tot = sum(b["tot"] for b in bk)
             out.append("  " + t("total {tot} · max {mx}", tot=human(tot), mx=human(mx)), style=MUTED)
-            out.append("  ·  " + t("hover over a column, click opens the day"), style="#4b5570")
+            out.append("  ·  " + t("hover over a column, click opens the day"), style=DIM)
         return out
 
     def _col(self, event):
         off = event.get_content_offset(self)
         if off is None or off.x < self.YL or off.y >= self.size.height - 2: return -1
-        i = (off.x - self.YL) // max(1, self._colw)
-        return i if i < len(self._bk) else -1
+        x = off.x - self.YL
+        for i in range(len(self._xs) - 1):
+            if self._xs[i] <= x < self._xs[i + 1]: return i if i < len(self._bk) else -1
+        return -1
 
     def on_mouse_move(self, event):
         self.hover = self._col(event)
@@ -291,6 +335,85 @@ class Heatmap(Widget):
         d = self._day(event)
         if d: self.post_message(self.Picked(d))
 
+# ── KPI card: big number, one muted line and a small chart that fits the width ──
+class Kpi(Widget):
+    DEFAULT_CSS = "Kpi { height: 5; text-wrap: nowrap; text-overflow: ellipsis; }"
+
+    def __init__(self, **kw):
+        super().__init__(**kw)
+        self.big, self.sub, self.color, self.viz = "", "", BRIGHT, None
+
+    def set(self, big, sub, color=BRIGHT, viz=None):
+        """viz: ('spark', values, colour) or ('share', fraction, colour)."""
+        self.big, self.sub, self.color, self.viz = big, sub, color, viz
+        self.refresh()
+
+    def render(self):
+        w = max(1, self.size.width)
+        out = Text(no_wrap=True, overflow="ellipsis")
+        out.append(self.big + "\n", style="bold " + self.color)
+        out.append(self.sub + "\n", style=MUTED)
+        if self.viz and self.viz[0] == "spark":
+            out.append(spark(self.viz[1], w), style=self.viz[2])
+        elif self.viz:
+            out.append_text(share_bar(self.viz[1], w, self.viz[2]))
+        return out
+
+
+# ── live: tokens per minute since the app opened, stacked by source ──
+class LiveChart(Widget):
+    DEFAULT_CSS = "LiveChart { height: 1fr; min-height: 5; }"
+
+    def __init__(self, **kw):
+        super().__init__(**kw)
+        self.feed, self.since = {}, time.time()
+
+    def set_data(self, feed, since):
+        self.feed, self.since = feed, since
+        self.refresh()
+
+    def render(self):
+        w, h = self.size.width, self.size.height
+        if w < 20 or h < 4: return Text("")
+        now = int(time.time() // 60)
+        n = min(30, w // 2)
+        widths = seg_widths([1] * n, min(w, n * 4))
+        mins = list(range(now - n + 1, now + 1))
+        tots = [sum(self.feed.get(m, {}).values()) for m in mins]
+        mx = max(tots, default=0)
+        last5 = sum(tots[-5:])
+        out = Text(no_wrap=True, overflow="crop")
+        if mx:
+            out.append(f"+{human(last5)}", style="bold " + ACCENT)
+            out.append(" " + t("in the last 5 min") + " · ", style=MUTED)
+            out.append(f"{human(last5 / 5)}/min", style="bold " + BRIGHT)
+            out.append(" · " + t("peak {mx}/min", mx=human(mx)), style=MUTED)
+        else:
+            out.append(t("waiting for new usage · checks every {n} s", n=f"{LIVE_EVERY:g}"), style=MUTED)
+        out.append("\n")
+        ch = h - 2
+        stacks = [stack(self.feed.get(m, {}), (round(v / mx * ch * 8) or 1) if v and mx else 0) for m, v in zip(mins, tots)]
+        for r in range(ch - 1, -1, -1):
+            for (full, rem, rows, top), cw in zip(stacks, widths):
+                bw = cw - 1 if cw >= 2 else cw
+                if r < full: out.append("█" * bw, style=COLOR[rows[r]])
+                elif r == full and rem: out.append(EIGHTHS[rem] * bw, style=COLOR[top])
+                else: out.append(("·" if r == 0 else " ") * bw, style=GRID)
+                out.append(" " * (cw - bw))
+            out.append("\n")
+        axis = [" "] * sum(widths)
+        x = 0
+        for m, cw in zip(mins, widths):
+            lab = t("now") if m == now else (time.strftime("%H:%M", time.localtime(m * 60)) if m % 10 == 0 else "")
+            if lab and (m == now or x + len(lab) < len(axis) - len(t("now")) - 1):
+                if m == now: x = max(0, len(axis) - len(lab))
+                for j, c in enumerate(lab):
+                    if x + j < len(axis): axis[x + j] = c
+            x += cw
+        out.append("".join(axis), style=MUTED)
+        return out
+
+
 # ── calendar cell: colour block, no borders ──
 class DayCell(Widget):
     DEFAULT_CSS = """
@@ -370,6 +493,13 @@ class TokensApp(App):
     .-medium #kpis { grid-size: 3; }
     .-narrow #kpis { grid-size: 2; }
     .kpi { border: round #263044; border-title-color: #7c879f; padding: 0 1; height: 5; }
+    .-flash { border: round $accent; border-title-color: $accent; }
+    #live-row { height: 9; }
+    #live-box { width: 1fr; height: 9; }
+    #active { width: 52; height: 9; }
+    .-narrow #live-row { layout: vertical; height: auto; }
+    .-narrow #live-box { width: 1fr; }
+    .-narrow #active { width: 1fr; height: auto; min-height: 4; }
     #heat-box { height: auto; align-horizontal: center; }
     #home-mid { height: auto; }
     #chart-box { width: 1fr; height: 18; }
@@ -432,7 +562,13 @@ class TokensApp(App):
         self.cal_month = date.today().replace(day=1)
         self.sel_day = date.today().isoformat()
         self.found, self.errors, self.syncing = set(), [], False
-        self.sorts = {"models-table": ("total", True), "sess-table": ("total", True)}
+        self.sorts = {"models-table": ("total", True), "sess-table": ("last", True)}
+        self.lock = threading.Lock()  # one reader at a time (full sync or live check)
+        self.stamps = {}  # reader -> fingerprint of its files at the last read
+        self.feed = demo.recent_feed() if config.DEMO else {}  # minute -> {src: new tokens}
+        self.since = time.time()
+        self.src_tot, self.sess_tot, self.bumps = None, {}, {}  # totals at the last read, sessions that just grew
+        self.live_at, self.dirty = None, set()
         self.tdata = {}
         self.query_text = ""
 
@@ -452,15 +588,19 @@ class TokensApp(App):
                 with VerticalScroll():
                     with Grid(id="kpis"):
                         for k in ("tok", "ses", "avg", "inp", "out", "cache"):
-                            yield Static("", id=f"kpi-{k}", classes="kpi")
-                    with Vertical(id="heat-box", classes="box"):
-                        yield Heatmap(id="heat")
+                            yield Kpi(id=f"kpi-{k}", classes="kpi")
+                    with Horizontal(id="live-row"):
+                        with Vertical(id="live-box", classes="box"):
+                            yield LiveChart(id="live")
+                        yield Static("", id="active", classes="box")
                     with Horizontal(id="home-mid"):
                         with Vertical(id="chart-box", classes="box"):
                             yield ColumnChart(id="cols")
                         with Vertical(id="side"):
                             yield Static("", id="by-src", classes="box")
                             yield Static("", id="top-models", classes="box")
+                    with Vertical(id="heat-box", classes="box"):
+                        yield Heatmap(id="heat")
             with TabPane(t("Calendar"), id="calendar"):
                 with Horizontal(id="cal-nav"):
                     yield Button("◀", id="cal-prev", compact=True)
@@ -496,16 +636,19 @@ class TokensApp(App):
     def on_mount(self):
         self.register_theme(THEME)
         self.theme = "toktop"
-        for wid, title in (("chart-box", t("Usage per day")), ("by-src", t("By source")),
-                           ("top-models", t("Top models")), ("heat-box", t("Last year"))):
+        for wid, title in (("chart-box", t("Usage per day")), ("by-src", t("By source")), ("live-box", "● " + t("Live")),
+                           ("top-models", t("Top models")), ("heat-box", t("Last year")), ("active", t("Running now"))):
             self.query_one(f"#{wid}").border_title = title
         for k, tt in (("tok", t("Tokens")), ("ses", t("Sessions")), ("avg", t("Daily average")),
                       ("inp", t("Input excl. cache")), ("out", t("Output")), ("cache", t("Cache read"))):
             self.query_one(f"#kpi-{k}").border_title = tt
         self.rows, self.sess, self.meta = load_history()
+        self.track()
         self.refresh_all()
         if self.start_tab != "home": self.action_tab(self.start_tab)
         self.action_resync()
+        self.set_interval(LIVE_EVERY, self.live_tick)
+        self.set_interval(30, self.render_live)  # ages ("3m") and the chart's time axis move on
         if not config.OFFLINE and config.enabled_sources() is None:
             have = {r[0] for r in self.rows} | sources.detected()
             self.push_screen(onboard.AppsScreen([k for k in ALL if k in have], first_run=True), self.apps_chosen)
@@ -530,19 +673,82 @@ class TokensApp(App):
     # ── background sync ──
     @work(thread=True, exclusive=True)
     def do_sync(self, rebuild=False):
-        found, errors = sync(rebuild)
-        data = load_history()
+        with self.lock:
+            want = readers(SRCS)
+            stamps = {} if config.OFFLINE else {s: sources.fingerprint(s) for s in want}  # before reading: a write during it shows up next time
+            found, errors = sync(rebuild)
+            self.stamps = stamps
+            data = load_history()
         self.call_from_thread(self.synced, data, found, errors)
         if refresh_prices(force=rebuild):
             prices()
             self.call_from_thread(self.render_prices)
             self.call_from_thread(self.render_models)
 
-    def synced(self, data, found, errors):
+    def synced(self, data, found, errors, live=False):
         self.rows, self.sess, self.meta = data
-        self.found, self.errors, self.syncing = found, errors, False
-        self.refresh_all()
+        self.found = (self.found | found) if live else found
+        self.errors, self.syncing = errors, False
+        self.live_at = datetime.now()
+        grew = self.track()
+        if not live or grew: self.refresh_all(live=live)
+        else: self.update_status()
+        if grew: self.flash()
         if errors: self.notify("\n".join(errors), title=t("Error reading an app"), severity="warning", timeout=10)
+
+    # ── live: re-read only the apps whose files changed ──
+    def live_tick(self):
+        if not self.syncing and not self.lock.locked(): self.live_check()
+
+    @work(thread=True, exclusive=True, group="live")
+    def live_check(self):
+        if not self.lock.acquire(blocking=False): return
+        try:
+            if config.DEMO:
+                demo.pulse()
+                found, errors = set(), []
+            elif config.OFFLINE:
+                return
+            else:
+                stamps = {s: sources.fingerprint(s) for s in readers(SRCS)}
+                changed = {s for s, fp in stamps.items() if fp != self.stamps.get(s)}
+                if not changed: return
+                found, errors = sync(only=changed)
+                self.stamps.update(stamps)
+            data = load_history()
+        finally:
+            self.lock.release()
+        self.call_from_thread(self.synced, data, found, errors, True)
+
+    def track(self):
+        """Compare totals with the last read: new tokens go to this minute of the live chart.
+        Returns the number of new tokens (0 on the first read)."""
+        src_tot, sess_tot = {}, {}
+        for r in self.rows:
+            n = r[5] + r[6] + r[7] + r[8] + r[9]
+            src_tot[r[0]] = src_tot.get(r[0], 0) + n
+            sess_tot[(r[0], r[1])] = sess_tot.get((r[0], r[1]), 0) + n
+        first, old, self.src_tot = self.src_tot is None, self.src_tot or {}, src_tot
+        old_sess, self.sess_tot = self.sess_tot, sess_tot
+        if first: return 0
+        minute, now = int(time.time() // 60), time.time()
+        grew = 0
+        for s, n in src_tot.items():
+            d = n - old.get(s, 0)
+            if d > 0:
+                b = self.feed.setdefault(minute, {})
+                b[s] = b.get(s, 0) + d
+                grew += d
+        for k, n in sess_tot.items():
+            d = n - old_sess.get(k, 0)
+            if d > 0: self.bumps[k] = (d, now)
+        for m in [m for m in self.feed if m < minute - 60]: del self.feed[m]
+        return grew
+
+    def flash(self):
+        boxes = [self.query_one("#kpi-tok"), self.query_one("#live-box")]
+        for b in boxes: b.add_class("-flash")
+        self.set_timer(1.2, lambda: [b.remove_class("-flash") for b in boxes])
 
     def action_resync(self):
         if self.syncing: return
@@ -565,13 +771,16 @@ class TokensApp(App):
         tt = Text()
         if self.syncing:
             tt.append("⟳ " + t("reading apps…"), style=THEME.accent)
+        elif self.live_at and (config.DEMO or not config.OFFLINE):
+            tt.append("● " + t("live"), style="bold " + OK_C)
+            tt.append(f" {self.live_at:%H:%M:%S}", style=MUTED)
         else:
             tt.append(f"✓ {self.meta.get('last_sync', '—')[-5:]}", style="#a5d68f")
             hist = [] if config.OFFLINE else [NAME[s] for s in SRCS if s not in self.found and any(r[0] == s for r in self.rows)]
             if hist: tt.append("  ·  " + t("history only: {apps}", apps=", ".join(hist)), style=THEME.warning)
         self.query_one("#status").update(tt)
 
-    def refresh_all(self):
+    def refresh_all(self, live=False):
         avail = {r[0] for r in self.rows} | self.found
         for s in ALL:
             chip = self.query_one(f"#chip-{s}")
@@ -584,11 +793,16 @@ class TokensApp(App):
         for k, _ in PERIODS:
             self.query_one(f"#per-{k}").set_class(k == self.period, "-on")
         self.update_status()
-        self.render_home()
-        self.render_calendar()
-        self.render_models()
-        self.render_sessions()
-        self.render_prices()
+        tabs = {"home": self.render_home, "calendar": self.render_calendar, "models": self.render_models,
+                "sessions": self.render_sessions, "prices": self.render_prices}
+        active = self.query_one("#tabs", TabbedContent).active if live else None
+        for k, fn in tabs.items():
+            if live and k != active:
+                self.dirty.add(k)  # new usage while on another tab: drawn when that tab opens
+            else:
+                fn()
+                self.dirty.discard(k)
+        if live and active != "home": self.render_live()
 
     # ── Home ──
     def render_home(self):
@@ -600,20 +814,25 @@ class TokensApp(App):
         today = days.get(date.today().isoformat(), {})
         peak = max(days.items(), key=lambda kv: sum(kv[1].values()), default=(None, {}))
 
-        def kpi(k, big, sub, color="#eef2fa"):
-            txt = Text(no_wrap=True, overflow="ellipsis")
-            txt.append(big + "\n", style=f"bold {color}")
-            txt.append(sub, style=MUTED)
-            self.query_one(f"#kpi-{k}").update(txt)
-
-        kpi("tok", human_full(tt["total"]), f"{human(tt['total'])} · {t('today')} {human(sum(today.values()))}", THEME.accent)
-        kpi("ses", human_full(tt["sessions"]), f"{human(tt['total'] // tt['sessions']) if tt['sessions'] else 0} {t('per session')}")
-        kpi("avg", human(tt["total"] / ndays), f"{t('peak')} {human(sum(peak[1].values()))}" + (f" · {day_title(peak[0])}" if peak[0] else ""))
-        share = lambda v: f"{v / tt['total'] * 100:.1f}% {t('of total')}" if tt["total"] else "—"
-        kpi("inp", human(tt["inp"] + tt["cw"]), share(tt["inp"] + tt["cw"]))
-        kpi("out", human(tt["out"] + tt["reas"]), share(tt["out"] + tt["reas"]))
+        span = [(date.fromisoformat(s) + timedelta(days=i)).isoformat() for i in range(ndays)]
+        daily = [sum(days.get(d, {}).values()) for d in span]
+        _, ses_day = by_day(rows)
+        kpi = lambda k, *a: self.query_one(f"#kpi-{k}", Kpi).set(*a)  # noqa: E731
+        tot, today_n = tt["total"], sum(today.values())
+        kpi("tok", human_full(tot), f"{t('today')} {human(today_n)}", ACCENT, ("spark", daily, ACCENT))
+        kpi("ses", human_full(tt["sessions"]), f"{human(tot // tt['sessions']) if tt['sessions'] else 0} {t('per session')}",
+            BRIGHT, ("spark", [ses_day.get(d, 0) for d in span], CACHE_C))
+        avg = tot / ndays
+        kpi("avg", human(avg), f"{t('peak')} {human(sum(peak[1].values()))}" + (f" · {day_title(peak[0])}" if peak[0] else ""),
+            BRIGHT, ("share", today_n / (2 * avg) if avg else 0, ACCENT))
+        share = lambda v: f"{v / tot * 100:.1f}% {t('of total')}" if tot else "—"  # noqa: E731
+        kpi("inp", human(tt["inp"] + tt["cw"]), share(tt["inp"] + tt["cw"]), BRIGHT, ("share", (tt["inp"] + tt["cw"]) / tot if tot else 0, FG))
+        kpi("out", human(tt["out"] + tt["reas"]), share(tt["out"] + tt["reas"]), BRIGHT, ("share", (tt["out"] + tt["reas"]) / tot if tot else 0, FG))
         read = tt["cr"] + tt["inp"] + tt["cw"]
-        kpi("cache", human(tt["cr"]), f"{t('hits')} {tt['cr'] / read * 100:.1f}% {t('of input')}" if read else "—", "#9cc8e8")
+        kpi("cache", human(tt["cr"]), f"{t('hits')} {tt['cr'] / read * 100:.1f}% {t('of input')}" if read else "—", CACHE_C,
+            ("share", tt["cr"] / read if read else 0, CACHE_C))
+        self.query_one("#kpi-avg").tooltip = t("bar: today against the daily average (half = average)")
+        self.render_live()
         per = t(dict(PERIODS)[self.period]).lower()
         self.query_one("#chart-box").border_title = f"{t('Usage')} · {per}"
         self.query_one("#cols", ColumnChart).set_data(days, s, e)
@@ -643,6 +862,33 @@ class TokensApp(App):
         self.query_one("#top-models").update(txt if models else Text("—", style=MUTED))
         yr_days, _ = by_day(filt(self.rows, self.srcs))
         self.query_one("#heat", Heatmap).set_data(yr_days)
+
+    def render_live(self):
+        self.query_one("#live", LiveChart).set_data({m: {k: v for k, v in b.items() if k in self.srcs} for m, b in self.feed.items()},
+                                                    self.since)
+        now = datetime.now()
+        cut = (now - timedelta(minutes=ACTIVE_MIN)).strftime("%Y-%m-%d %H:%M")
+        today = date.today().isoformat()
+        today_tot = {}
+        for r in self.rows:
+            if r[2] == today: today_tot[(r[0], r[1])] = today_tot.get((r[0], r[1]), 0) + r[5] + r[6] + r[7] + r[8] + r[9]
+        act = sorted(((k, v) for k, v in self.sess.items() if k[0] in self.srcs and v[3] and v[3] >= cut),
+                     key=lambda kv: kv[1][3], reverse=True)
+        box = self.query_one("#active")
+        box.border_title = t("Running now") + (f" · {len(act)}" if act else "")
+        if not act:
+            box.update(Text(t("no session wrote in the last {n} min", n=ACTIVE_MIN), style=MUTED))
+            return
+        txt = Text(no_wrap=True, overflow="ellipsis")
+        for (s, sid), (title, proj, _, last) in act[:7]:
+            label = title or proj or sid[:12]
+            d, when = self.bumps.get((s, sid), (0, 0))
+            txt.append("● ", style=COLOR[s])
+            txt.append(f"{label[:24]:<24} ", style=FG)
+            txt.append(f"{human(today_tot.get((s, sid), 0)):>7} ", style="bold " + BRIGHT)
+            txt.append(f"{('+' + human(d)) if d and time.time() - when < 15 else '':>7} ", style=ACCENT)
+            txt.append(f"{ago(last, now):>4}\n", style=OK_C if last >= (now - timedelta(minutes=2)).strftime("%Y-%m-%d %H:%M") else MUTED)
+        box.update(txt)
 
     # ── Calendar ──
     def render_calendar(self):
@@ -743,7 +989,7 @@ class TokensApp(App):
         key = event.column_key.value
         if key == "bar": key = "total"
         k0, rev = self.sorts[tid]
-        self.sorts[tid] = (key, not rev) if key == k0 else (key, key not in ("name", "tag", "title", "project", "src", "first"))
+        self.sorts[tid] = (key, not rev) if key == k0 else (key, key not in ("name", "tag", "title", "project", "src"))
         self.fill(tid, *self.tdata[tid])
 
     def render_models(self):
@@ -777,6 +1023,8 @@ class TokensApp(App):
         rows = self.prows()
         q = self.query_text.lower()
         data = []
+        now = datetime.now()
+        hot = (now - timedelta(minutes=ACTIVE_MIN)).strftime("%Y-%m-%d %H:%M")
         for (s, sid), a in by_session(rows).items():
             title, proj, first, last = self.sess.get((s, sid), ("", "", "", ""))
             main = max(a["models"], key=a["models"].get)
@@ -784,15 +1032,18 @@ class TokensApp(App):
             if q and q not in hay: continue
             read = a["cr"] + a["inp"] + a["cw"]
             hit = a["cr"] / read * 100 if read else 0
-            data.append({"_key": f"{s}|{sid}", "first": first or min(a["days"]), "src": NAME[s], "project": proj,
+            last = last or max(a["days"])
+            live = last >= hot
+            data.append({"_key": f"{s}|{sid}", "last": last, "src": NAME[s], "project": proj,
                          "title": title or "—", "model": tidy_name(main), "total": a["total"], "hit": hit,
-                         "first_r": Text(first or min(a["days"]), style=MUTED),
+                         "last_r": Text.assemble(("● " if live else "  ", OK_C), (ago(last, now) if live or last[:10] == now.date().isoformat()
+                                                                                  else last[:10], OK_C if live else MUTED)),
                          "src_r": Text(NAME[s], style=COLOR[s]),
                          "project_r": Text(proj or "—", style="#d6deeb"),
                          "title_r": Text(title or "—", style="#eef2fa"),
                          "total_r": Text(human_full(a["total"]), style="bold " + THEME.accent, justify="right"),
                          "hit_r": Text(f"{hit:.0f}%", style=MUTED, justify="right")})
-        self.fill("sess-table", [("first", t("First"), "l"), ("src", t("Source"), "l"), ("project", t("Project"), "l"),
+        self.fill("sess-table", [("last", t("Last"), "l"), ("src", t("Source"), "l"), ("project", t("Project"), "l"),
                                  ("title", t("Title"), "l"), ("model", t("Model"), "l"), ("total", t("Tokens"), "r"),
                                  ("hit", t("Cache"), "r")], data)
         self.query_one("#sess-info").update(Text(
@@ -946,6 +1197,9 @@ class TokensApp(App):
         tabs.active = tab
 
     def on_tabbed_content_tab_activated(self, event):
+        if event.pane.id in self.dirty:
+            self.dirty.discard(event.pane.id)
+            getattr(self, "render_" + event.pane.id)()
         target = {"models": "#models-table", "sessions": "#sess-table", "prices": "#price-table"}.get(event.pane.id)
         if target: self.query_one(target).focus()
 

@@ -29,7 +29,7 @@ def main(argv=None):
         from . import demo
         tmp = tempfile.mkdtemp(prefix="toktop-demo-")
         config.set_data_dir(tmp)
-        config.OFFLINE = True
+        config.OFFLINE = config.DEMO = True
         demo.populate()
         set_enabled(demo.SHARE)
 

@@ -1,6 +1,7 @@
 """Made-up usage data for `toktop --demo` and for the screenshots."""
 import random
-from datetime import date, timedelta
+import time
+from datetime import date, datetime, timedelta
 
 from .history import hist_connect
 
@@ -44,8 +45,11 @@ def populate(days=300, seed=7):
                 cw = int(scale * rnd.uniform(0.0, 0.03)) if src in ("cc", "ob") else 0
                 reas = int(out * rnd.uniform(0.1, 0.4)) if src in ("oc", "zc") else 0
                 usage[(src, sid, d.isoformat(), model, prov)] = (inp, out, cr, cw, reas)
-                hh = rnd.randint(8, 22)
-                ts = f"{d.isoformat()} {hh:02d}:{rnd.randint(0, 59):02d}"
+                mins = rnd.randint(8 * 60, 22 * 60 + 59)
+                if back == 0:  # today: never in the future, and none of them running (the LIVE ones are)
+                    now = datetime.now()
+                    mins = min(mins, max(0, now.hour * 60 + now.minute - 20 - rnd.randint(0, 90)))
+                ts = f"{d.isoformat()} {mins // 60:02d}:{mins % 60:02d}"
                 title = "" if src in ("dh", "zc") else rnd.choice(TITLES)
                 proj = rnd.choice(PROJECTS) if src != "ob" else rnd.choice(["Researcher", "Editor", "Scout"])
                 sess[(src, sid)] = (title, proj, ts, ts)
@@ -57,3 +61,38 @@ def populate(days=300, seed=7):
         for s in SHARE:
             con.execute("INSERT OR REPLACE INTO meta VALUES(?, ?)", ("seen_" + s, f"{today.isoformat()} 12:00"))
     con.close()
+    for _ in range(3): pulse()
+
+
+# sessions that are "running now" in the demo: (source, id, model, provider, title, project)
+LIVE = [("cc", "demo-live-cc", "claude-sonnet-5-5", "anthropic", "Add live usage view", "toktop"),
+        ("oc", "demo-live-oc", "deepseek-v4.1-flash", "opencode-go", "Speed up CI cache", "webshop")]
+_rnd = random.Random(11)
+
+
+def pulse():
+    """Made-up activity for the live view: the demo's running sessions spend a few tokens."""
+    now = datetime.now()
+    day, hm = now.date().isoformat(), now.strftime("%Y-%m-%d %H:%M")
+    con = hist_connect()
+    with con:
+        for src, sid, model, prov, title, proj in LIVE:
+            if _rnd.random() < 0.35: continue
+            cr = int(_rnd.lognormvariate(11.5, 0.6))
+            add = (int(cr * _rnd.uniform(0.02, 0.06)), int(cr * _rnd.uniform(0.004, 0.012)), cr, 0, 0)
+            con.execute("INSERT INTO usage VALUES(?,?,?,?,?,?,?,?,?,?) ON CONFLICT(src,sid,day,model,provider) DO UPDATE SET "
+                        "inp=inp+excluded.inp, out=out+excluded.out, cr=cr+excluded.cr", (src, sid, day, model, prov, *add))
+            con.execute("INSERT INTO sessions VALUES(?,?,?,?,?,?) ON CONFLICT(src,sid) DO UPDATE SET last=excluded.last",
+                        (src, sid, title, proj, hm, hm))
+    con.close()
+
+
+def recent_feed(minutes=30):
+    """Made-up tokens per minute for the last half hour, so the live chart is not empty in the demo."""
+    rnd, now = random.Random(5), int(time.time() // 60)
+    feed = {}
+    for m in range(now - minutes, now):
+        if rnd.random() < 0.25: continue
+        feed[m] = {"cc": int(rnd.lognormvariate(12.2, 0.7))}
+        if rnd.random() < 0.6: feed[m]["oc"] = int(rnd.lognormvariate(11.6, 0.7))
+    return feed

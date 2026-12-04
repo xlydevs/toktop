@@ -53,6 +53,7 @@ def load_config(path=None):
 CONFIG = load_config()
 DATA = default_data_dir()
 OFFLINE = False  # demo mode: no network, no app reading
+DEMO = False  # --demo: the live view gets made-up activity
 
 
 def set_data_dir(path):
